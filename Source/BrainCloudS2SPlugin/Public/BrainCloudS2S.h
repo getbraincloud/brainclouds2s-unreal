@@ -22,6 +22,9 @@ class US2SRTTComms;
 
 using US2SCallback = std::function<void(const FString&)>;
 
+// Stands in for HTTP: gets the packet, returns the HTTP status and body.
+using US2STransport = std::function<void(const FString& packet, int32& responseCode, FString& responseBody)>;
+
 enum S2SState : uint8 {
     Disconnected = 0,
     Authenticating = 1,
@@ -142,6 +145,22 @@ public:
 
     US2SSessionData getSessionData();
 
+    /*
+     * Expired when the message, or the packet if there's no message, has
+     * status != 200 and reason_code 40365.
+     */
+    static bool isSessionExpired(const TSharedPtr<FJsonObject>& packet, const TSharedPtr<FJsonObject>& message);
+
+    // -----------------------------------------------------------------------
+    // Test seams
+    // -----------------------------------------------------------------------
+
+    /* Routes requests through transport instead of HTTP. Empty restores HTTP. */
+    void setTransport(const US2STransport& transport);
+
+    /* Replaces the session id, e.g. to force a packet-level expiry. */
+    void setSessionIdForTesting(const FString& sessionId);
+
     // -----------------------------------------------------------------------
     // Service accessors
     // -----------------------------------------------------------------------
@@ -181,16 +200,34 @@ public:
     UFUNCTION(BlueprintCallable, BlueprintPure, Category = "BrainCloud|S2S", meta = (DisplayName = "Get Session ID"))
     FString S2S_GetSessionID() const;
 
+    UFUNCTION(BlueprintCallable, BlueprintPure, Category = "BrainCloud|S2S", meta = (DisplayName = "Is Authenticated"))
+    bool S2S_IsAuthenticated() const;
+
+    /** True when a callback's JSON is a session expiry (status != 200, reason_code 40365), i.e. it ran out of re-auth retries. */
+    UFUNCTION(BlueprintCallable, BlueprintPure, Category = "BrainCloud|S2S", meta = (DisplayName = "Is Session Expired"))
+    static bool S2S_IsSessionExpired(const FString& JsonResponse);
+
 private:
     struct Request
     {
         FString jsonString;
         US2SCallback callback;
         TSharedPtr<IHttpRequest, ESPMode::ThreadSafe> pHTTPRequest;
+        bool bIsAuth = false;
+        bool bFailsQueue = false;      // auth whose failure fails everything queued (re-auth, auto-auth)
+        bool bSentWithSession = false; // only these are recovered on expiry
+        bool bHasTransportResponse = false;
+        int32 transportResponseCode = 0;
+        FString transportResponseBody;
     };
 
+    TSharedPtr<Request> makeAuthRequest(const US2SCallback& callback);
+    void enqueue(const TSharedPtr<Request>& pRequest);
     void queueRequest(const TSharedPtr<Request>& pRequest);
+    void handleResponse(int32 responseCode, const FString& responseBody);
+    void completeActiveRequest(const FString& result);
     void sendHeartbeat();
+    FString logJson(const FString& json) const;
 
     void onAuthenticateCallback(const FString& jsonString);
     void onHeartbeatCallback(const FString& jsonString);
@@ -206,8 +243,8 @@ private:
     /** Replaces the value of sensitive JSON fields (e.g. serverSecret) with "***". */
     static FString RedactSensitiveJson(const FString& Json);
 
-    TSharedPtr<Request> _activeRequest;
-    TSharedPtr<Request> _nullActiveRequest;
+    US2STransport _transport;
+    int32 _sessionExpiredRetries = 0;
     bool _autoAuth = false;
     bool _logEnabled = false;
     bool _logObfuscationEnabled = true;

@@ -88,9 +88,13 @@ void US2SRTTComms::enableRTT(const US2SCallback& OnSuccess, const US2SCallback& 
                 TSharedRef<TJsonReader<TCHAR>> reader = TJsonReaderFactory<TCHAR>::Create(result);
                 TSharedPtr<FJsonObject> jsonPacket = MakeShareable(new FJsonObject());
 
-                bool res = FJsonSerializer::Deserialize(reader, jsonPacket);
-                int status = jsonPacket->GetIntegerField(TEXT("status"));
-                if (res)
+                bool res = FJsonSerializer::Deserialize(reader, jsonPacket) && jsonPacket.IsValid();
+                int status = 0;
+                if (res && jsonPacket->HasField(TEXT("status")))
+                {
+                    status = jsonPacket->GetIntegerField(TEXT("status"));
+                }
+                if (res && status == 200 && jsonPacket->HasTypedField<EJson::Object>(TEXT("data")))
                 {
                     TSharedPtr<FJsonObject> jsonData = jsonPacket->GetObjectField(TEXT("data"));
                     TArray<TSharedPtr<FJsonValue>> endpoints = jsonData->GetArrayField(S2SOperationParam::Endpoints);
@@ -108,12 +112,14 @@ void US2SRTTComms::enableRTT(const US2SCallback& OnSuccess, const US2SCallback& 
 
                     UE_LOG(S2SWebSocket, Log, TEXT("Setting up web socket with url %s "), *url);
 
-                    setupWebSocket(url);
+                    // Set before connecting; the socket can report straight away.
                     rttEnabledSuccessCallback = OnSuccess;
                     rttEnabledFailureCallback = OnFailure;
+                    setupWebSocket(url);
 
                 }
-                else if(status != 200){
+                else if (OnFailure)
+                {
                     OnFailure(result);
                 }
             });
